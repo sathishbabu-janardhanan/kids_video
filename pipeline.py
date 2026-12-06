@@ -7,19 +7,21 @@ import requests
 W, H, FPS = 1920, 1080, 25
 GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-2.5-flash"
 VOICES = {"story": "ta-IN-PallaviNeural", "rhyme": "ta-IN-PallaviNeural"}
-STYLE = ("soft 2D children's storybook illustration, bright warm colours, rounded shapes, "
-         "rural Tamil Nadu setting, no text, no letters. ")
+STYLE = ("bright cinematic 2D children's storybook background, no characters, no people, "
+         "no animals, no text, no letters, rounded shapes, warm rural Tamil Nadu atmosphere. ")
 
-PROMPT = """You write original Tamil content for children aged 2-7.
+PROMPT = """You write original Tamil video content for children aged 2-7.
 Type: {kind}. Theme: {topic}.
-Rules: original (no existing songs, films or channel characters), gentle, no violence or fear,
-simple spoken Tamil in Tamil script. A story is told by a paati (grandmother) and ends with a moral.
-A rhyme has short rhythmic lines with new wording. Do not reuse these earlier titles: {used}.
+Create a distinct, original story or rhyme; do not copy or closely imitate named literature, websites, PDFs, songs, films, or existing channel characters.
+Rules: the opening must create curiosity in one short sentence, the pace must stay lively, conflict is gentle and solved kindly, simple spoken Tamil in Tamil script, no fear or violence.
+For a story, use a memorable Tamil child or paati and one clear moral; end with a memorable final line.
+For a rhyme, use rhythmic short lines, repetition, sound words, and easy actions.
+Do not reuse these earlier titles: {used}.
 Return JSON only:
-{{"title": "Tamil title | English title", "description": "...", "tags": ["..."],
- "characters": "fixed English visual description of every character",
- "scenes": [{{"tamil": "narration, 1-3 short sentences", "image": "English description of the picture"}}]}}
-Write {n} scenes."""
+{{"title": "Tamil title | English title", "description": "Hook-focused viral description in Tamil and English",
+ "tags": ["short Tamil SEO tags"], "characters": "fixed English visual description of every main character",
+ "scenes": [{{"tamil": "narration, 1-2 short sentences, 4-8 seconds", "image": "one English background description without characters or text", "action": "walk|wave|look|dance|float|rest"}}]}}
+Write {n} scenes. Keep total narration suitable for a 60-90 second video. Use 1-3 simple repeated ideas instead of too many names."""
 
 
 def run(cmd):
@@ -163,7 +165,8 @@ def duration(path):
 def ass_file(text, seconds, path):
     end = f"0:{int(seconds // 60):02d}:{seconds % 60:05.2f}"
     path.write_text(f"""[Script Info]
-ScriptType: v4.00+
+ScriptType: 4
+PlayDepth: 0
 PlayResX: {W}
 PlayResY: {H}
 WrapStyle: 0
@@ -178,24 +181,44 @@ Dialogue: 0,0:00:00.00,{end},T,{' '.join(text.split()).replace('{', '(').replace
 """, encoding="utf-8")
 
 
-def make_clip(img, audio, text, out, index):
+def make_clip(img, audio, text, out, index, character=None, action="walk"):
     secs = duration(audio) + 0.8
     frames = int(secs * FPS) + 1
-    zoom = "min(zoom+0.0006,1.15)" if index % 2 == 0 else "if(eq(on,1),1.15,max(zoom-0.0006,1.0))"
     sub = out.with_suffix(".ass")
     ass_file(text, secs, sub)
-    # FLUX returns square images, so fill the 16:9 frame by scaling and cropping.
-    vf = (f"scale={W*2}:{H*2}:force_original_aspect_ratio=increase,crop={W*2}:{H*2},"
-          f"zoompan=z='{zoom}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS},"
-          f"subtitles={sub.as_posix()},format=yuv420p")
-    run(["ffmpeg", "-y", "-i", str(img), "-i", str(audio), "-vf", vf, "-af", "apad",
-         "-t", f"{secs:.2f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-         "-c:a", "aac", "-ar", "44100", "-ac", "2", str(out)])
+    x_expr = "-120+480*sin(t/1.2)" if action in ("walk", "dance") else "W-w-80"
+    y_expr = "H-h-35+18*sin(t*3)" if action in ("walk", "dance") else "H-h-35"
+    vf = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
+          f"eq=contrast=1.05:saturation=1.08,"
+          f"zoompan=z='1.03':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS}[bg]")
+    if character:
+        vf += (f";[1:v]scale=270:360[char];[bg][char]"
+               f"overlay=x='{x_expr}':y='{y_expr}':shortest=1")
+    filter_output = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True
+    ).stdout
+    if " subtitles " in filter_output:
+        vf += f",subtitles=filename='{sub.as_posix()}'"
+    vf += ",format=yuv420p"
+
+    inputs = ["ffmpeg", "-y", "-i", str(img)]
+    render_args = []
+    if character:
+        inputs += ["-loop", "1", "-i", str(character)]
+        render_args = ["-filter_complex", vf]
+    else:
+        render_args = ["-vf", vf]
+    run(inputs + render_args + [
+        "-af", "apad", "-t", f"{secs:.2f}", "-c:v", "libx264",
+        "-preset", "veryfast", "-crf", "21", "-c:a", "aac", "-ar", "44100", "-ac", "2", str(out)
+    ])
 
 
 def build(data, kind, outdir, offline=False):
     seed = random.randint(1, 10**6)
     clips = []
+    character = outdir / "character.png"
+    make_character_image(character)
     for i, scene in enumerate(data["scenes"]):
         img, aud, clip = (outdir / f"{i:02d}.{e}" for e in ("jpg", "mp3", "mp4"))
         if offline:
@@ -203,9 +226,9 @@ def build(data, kind, outdir, offline=False):
                  "-frames:v", "1", str(img)])
             run(["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=f=440:d=2", str(aud)])
         else:
-            make_image(STYLE + data["characters"] + ". " + scene["image"], img, seed)
+            make_image(STYLE + scene["image"], img, seed)
             make_voice(scene["tamil"], VOICES[kind], aud, "-10%" if kind == "story" else "+0%")
-        make_clip(img, aud, scene["tamil"], clip, i)
+        make_clip(img, aud, scene["tamil"], clip, i, character, scene.get("action", "walk"))
         clips.append(clip)
     listing = outdir / "clips.txt"
     listing.write_text("".join(f"file '{c.name}'\n" for c in clips))
@@ -233,6 +256,46 @@ def upload(video, data):
     while res is None:
         _, res = req.next_chunk(num_retries=5)
     print("Uploaded as private:", res["id"])
+
+
+def make_character_image(path):
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGBA", (700, 900), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((140, 800, 560, 850), fill=(0, 0, 0, 55))
+
+    skin = (242, 194, 150, 255)
+    hair = (55, 45, 43, 255)
+    outfit = (244, 119, 72, 255)
+    saffron = (255, 193, 77, 255)
+
+    draw.rounded_rectangle((240, 620, 325, 820), radius=38, fill=(43, 55, 69, 255))
+    draw.rounded_rectangle((375, 620, 460, 820), radius=38, fill=(43, 55, 69, 255))
+    draw.rounded_rectangle((155, 430, 545, 690), radius=100, fill=outfit)
+    draw.polygon([(350, 430), (350, 690), (420, 690), (385, 440)], fill=saffron)
+
+    draw.rounded_rectangle((125, 455, 220, 640), radius=46, fill=skin)
+    draw.rounded_rectangle((480, 455, 575, 640), radius=46, fill=skin)
+    draw.ellipse((178, 395, 235, 452), fill=skin)
+    draw.ellipse((465, 395, 522, 452), fill=skin)
+
+    draw.ellipse((170, 75, 530, 440), fill=hair)
+    draw.ellipse((210, 105, 490, 420), fill=skin)
+    draw.pieslice((190, 70, 510, 280), 185, 355, fill=hair)
+    draw.ellipse((168, 115, 235, 205), fill=hair)
+    draw.ellipse((465, 115, 532, 205), fill=hair)
+
+    draw.ellipse((280, 225, 310, 255), fill=(48, 48, 48, 255))
+    draw.ellipse((390, 225, 420, 255), fill=(48, 48, 48, 255))
+    draw.ellipse((286, 231, 296, 241), fill=(255, 255, 255, 255))
+    draw.ellipse((396, 231, 406, 241), fill=(255, 255, 255, 255))
+    draw.arc((280, 290, 420, 355), 15, 165, fill=(150, 58, 58, 255), width=10)
+
+    draw.ellipse((240, 65, 460, 155), fill=(128, 88, 78, 255))
+    draw.polygon([(240, 110), (350, 35), (460, 110), (420, 145), (280, 145)], fill=hair)
+
+    image.save(path)
 
 
 def main():
