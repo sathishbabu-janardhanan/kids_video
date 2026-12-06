@@ -33,10 +33,35 @@ def retry(fn, tries=3):
     for i in range(tries):
         try:
             return fn()
+        except requests.HTTPError as error:
+            status = error.response.status_code if error.response is not None else None
+            if status is not None and 400 <= status < 500 and status != 429:
+                raise
+            if i == tries - 1:
+                raise
+            time.sleep(10 * (i + 1))
         except Exception:
             if i == tries - 1:
                 raise
             time.sleep(10 * (i + 1))
+
+
+def raise_api_error(response, provider):
+    try:
+        error = response.json().get("error", {})
+        message = error.get("message", "No error message returned")
+        status = error.get("status", "")
+        details = " ".join(
+            item.get("reason", "") for item in error.get("details", [])
+            if isinstance(item, dict)
+        ).strip()
+        message = "; ".join(part for part in (status, details, message) if part)
+    except (ValueError, AttributeError):
+        message = response.text[:1000] or "No response details returned"
+    raise requests.HTTPError(
+        f"{provider} API returned HTTP {response.status_code}: {message}",
+        response=response,
+    )
 
 
 def pick_topic():
@@ -57,17 +82,24 @@ def history():
 
 
 def write_script(kind, topic):
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError(
+            "GEMINI_API_KEY is missing. Add a valid key as a GitHub Actions "
+            "repository secret named GEMINI_API_KEY."
+        )
     used = ", ".join(h["title"] for h in history()[-30:]) or "none"
     prompt = PROMPT.format(kind=kind, topic=topic, used=used, n=10 if kind == "story" else 8)
 
     def call():
         r = requests.post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
-            headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
+            headers={"x-goog-api-key": api_key},
             json={"contents": [{"parts": [{"text": prompt}]}],
                   "generationConfig": {"responseMimeType": "application/json"}},
             timeout=180)
-        r.raise_for_status()
+        if not r.ok:
+            raise_api_error(r, "Gemini")
         candidates = r.json().get("candidates", [])
         if not candidates:
             raise ValueError("Gemini returned no candidate; check the prompt and API response.")
@@ -189,6 +221,13 @@ def main():
     ap.add_argument("--upload", action="store_true", help="upload to YouTube as private")
     ap.add_argument("--offline", action="store_true", help="test rendering with no API keys")
     args = ap.parse_args()
+    if not args.offline:
+        required = ["GEMINI_API_KEY", "CF_ACCOUNT_ID", "CF_API_TOKEN"]
+        if args.upload:
+            required.extend(["YT_CLIENT_ID", "YT_CLIENT_SECRET", "YT_REFRESH_TOKEN"])
+        missing = [name for name in required if not os.getenv(name, "").strip()]
+        if missing:
+            raise SystemExit("Missing required environment variables: " + ", ".join(missing))
     outdir = Path("output") / time.strftime("%Y%m%d-%H%M%S")
     outdir.mkdir(parents=True)
     if args.offline:

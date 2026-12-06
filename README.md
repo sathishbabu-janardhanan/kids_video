@@ -44,6 +44,10 @@ Create the YouTube OAuth credentials in Google Cloud Console, enable YouTube Dat
 
 The workflow renders a video, uploads it as private, stores the MP4 and script as a 14-day Actions artifact, and commits the used-topic history. Uploads require valid provider credentials and API quota. If the OAuth consent screen remains in Testing, its refresh token may expire; follow Google's current OAuth verification requirements.
 
+### Fix a Gemini HTTP 403
+
+Open **Settings → Secrets and variables → Actions** and verify that `GEMINI_API_KEY` exists as a repository secret (not an Actions variable), contains a current key from Google AI Studio, and has no copied whitespace. Do not paste the key into workflow logs or chat. In Google AI Studio / Google Cloud, confirm the Gemini API is enabled for the key's project, that the project and key are active and have access/quota for the configured model, and that API restrictions allow the Gemini API. A 403 response is authorization/configuration related; rerunning the job will not repair an invalid or restricted key. The workflow now fails early with the names of missing secrets and prints Gemini's returned error reason for invalid or restricted credentials.
+
 ## Review every video
 
 - Have a fluent Tamil speaker review pronunciation, grammar, cultural details, and the story's message.
