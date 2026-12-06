@@ -427,11 +427,15 @@ def upload(video, pack, thumbnail):
         _, response = request.next_chunk(num_retries=5)
     print("Uploaded as private:", response["id"])
     if thumbnail and Path(thumbnail).exists():
-        service.thumbnails().set(
-            videoId=response["id"],
-            media_body=MediaFileUpload(str(thumbnail)),
-        ).execute()
-        print("Thumbnail set.")
+        try:
+            service.thumbnails().set(
+                videoId=response["id"],
+                media_body=MediaFileUpload(str(thumbnail)),
+            ).execute()
+            print("Thumbnail set.")
+        except Exception as error:
+            print("Custom thumbnail skipped:", error)
+            print("The video remains private and was uploaded successfully.")
     return response["id"]
 
 
