@@ -48,16 +48,34 @@ def retry(fn, tries=3):
 
 def raise_api_error(response, provider):
     try:
-        error = response.json().get("error", {})
-        message = error.get("message", "No error message returned")
-        status = error.get("status", "")
-        details = " ".join(
-            item.get("reason", "") for item in error.get("details", [])
-            if isinstance(item, dict)
-        ).strip()
-        message = "; ".join(part for part in (status, details, message) if part)
-    except (ValueError, AttributeError):
+        payload = response.json()
+    except ValueError:
+        payload = None
+
+    message = ""
+    status = ""
+    details = ""
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict):
+            message = str(error.get("message") or "")
+            status = str(error.get("status") or "")
+            details = " ".join(
+                str(item.get("reason") or "") for item in error.get("details", [])
+                if isinstance(item, dict)
+            ).strip()
+
+        errors = payload.get("errors")
+        if isinstance(errors, list):
+            cloudflare_errors = [
+                str(item.get("message") or item.get("code") or "")
+                for item in errors if isinstance(item, dict)
+            ]
+            message = "; ".join(part for part in (message, *cloudflare_errors) if part)
+
+    if not message:
         message = response.text[:1000] or "No response details returned"
+    message = "; ".join(part for part in (status, details, message) if part)
     raise requests.HTTPError(
         f"{provider} API returned HTTP {response.status_code}: {message}",
         response=response,
