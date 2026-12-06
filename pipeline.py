@@ -124,7 +124,8 @@ def make_image(prompt, path, seed):
             "/ai/run/@cf/black-forest-labs/flux-1-schnell",
             headers={"Authorization": f"Bearer {os.environ['CF_API_TOKEN']}"},
             json={"prompt": prompt[:2048], "steps": 4, "seed": seed}, timeout=180)
-        r.raise_for_status()
+        if not r.ok:
+            raise_api_error(r, "Cloudflare Workers AI")
         path.write_bytes(base64.b64decode(r.json()["result"]["image"]))
 
     retry(call)
